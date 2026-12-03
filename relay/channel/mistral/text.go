@@ -123,9 +123,13 @@ func requestOpenAI2Mistral(request *dto.GeneralOpenAIRequest) *MistralChatReques
 		maxTokens := request.GetMaxTokens()
 		out.MaxTokens = &maxTokens
 	}
-	if request.Seed != nil && !math.IsNaN(*request.Seed) && !math.IsInf(*request.Seed, 0) {
-		seed := int64(*request.Seed)
-		out.RandomSeed = &seed
+	if request.Seed != nil {
+		s := *request.Seed
+		// float64(math.MaxInt64) rounds up to 2^63, so use a strict upper bound.
+		if math.Trunc(s) == s && s >= -(1<<63) && s < (1<<63) {
+			seed := int64(s)
+			out.RandomSeed = &seed
+		}
 	}
 	return out
 }

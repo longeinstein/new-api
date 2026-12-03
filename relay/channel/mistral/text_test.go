@@ -248,8 +248,7 @@ func TestRequestOpenAI2MistralFieldsAndZeroPreservation(t *testing.T) {
 		assert.NotContains(t, msgMap, "name")
 	})
 
-	t.Run("preserves explicit zero and false values and skips non-finite seed", func(t *testing.T) {
-		nan := math.NaN()
+	t.Run("preserves explicit zero and false values", func(t *testing.T) {
 		req := &dto.GeneralOpenAIRequest{
 			Model:            "mistral-small-latest",
 			Stream:           common.GetPointer(false),
@@ -280,10 +279,45 @@ func TestRequestOpenAI2MistralFieldsAndZeroPreservation(t *testing.T) {
 		assert.Equal(t, 0.0, payload["frequency_penalty"])
 		assert.Equal(t, float64(0), payload["random_seed"])
 		assert.Equal(t, false, payload["parallel_tool_calls"])
+	})
 
-		req.Seed = &nan
-		outNaN := requestOpenAI2Mistral(req)
-		assert.Nil(t, outNaN.RandomSeed)
+	t.Run("skips fractional and out-of-range seeds while keeping int64 boundaries", func(t *testing.T) {
+		cases := []struct {
+			name    string
+			seed    float64
+			wantNil bool
+			want    int64
+		}{
+			{name: "zero", seed: 0.0, want: 0},
+			{name: "positive integer", seed: 42.0, want: 42},
+			{name: "min int64", seed: -(1 << 63), want: math.MinInt64},
+			{name: "max representable int64 float64", seed: math.Nextafter(1<<63, 0), want: 9223372036854774784},
+			{name: "fractional positive", seed: 1.5, wantNil: true},
+			{name: "fractional negative", seed: -0.5, wantNil: true},
+			{name: "NaN", seed: math.NaN(), wantNil: true},
+			{name: "+Inf", seed: math.Inf(1), wantNil: true},
+			{name: "-Inf", seed: math.Inf(-1), wantNil: true},
+			{name: "huge positive", seed: 1e30, wantNil: true},
+			{name: "uint64 max as float64", seed: 18446744073709551615, wantNil: true},
+			{name: "float64(MaxInt64) rounds to 2^63", seed: float64(math.MaxInt64), wantNil: true},
+			{name: "below min int64", seed: math.Nextafter(-(1 << 63), math.Inf(-1)), wantNil: true},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				req := &dto.GeneralOpenAIRequest{
+					Model:    "mistral-small-latest",
+					Seed:     common.GetPointer(tc.seed),
+					Messages: []dto.Message{{Role: "user", Content: "hi"}},
+				}
+				out := requestOpenAI2Mistral(req)
+				if tc.wantNil {
+					assert.Nil(t, out.RandomSeed)
+					return
+				}
+				require.NotNil(t, out.RandomSeed)
+				assert.Equal(t, tc.want, *out.RandomSeed)
+			})
+		}
 	})
 }
 
@@ -383,4 +417,20 @@ func TestMistralAdaptorConvertOpenAIRequest(t *testing.T) {
 			})
 		}
 	})
+}
+
+func TestMistralStreamChunkArrayContentUnmarshal(t *testing.T) {
+	const sseData = `{"id":"cmpl_1","object":"chat.completion.chunk","created":1796280292,"model":"deepseek-v4-1-flash-1017","choices":[{"index":0,"delta":{"role":"assistant","content":[{"type":"thinking","thinking":[{"type":"text","text":"reason part"}]},{"type":"text","text":"answer part"}],"tool_calls":[{"index":0,"id":"Ab39Xy12Z","type":"function","function":{"name":"lookup","arguments":"{}"}}]},"finish_reason":null}]}`
+
+	var chunk dto.ChatCompletionsStreamResponse
+	require.NoError(t, common.UnmarshalJsonStr(sseData, &chunk))
+	require.Len(t, chunk.Choices, 1)
+
+	delta := chunk.Choices[0].Delta
+	assert.Equal(t, "assistant", delta.Role)
+	assert.Equal(t, "reason part", delta.GetReasoningContent())
+	assert.Equal(t, "answer part", delta.GetContentString())
+	require.Len(t, delta.ToolCalls, 1)
+	assert.Equal(t, "Ab39Xy12Z", delta.ToolCalls[0].ID)
+	assert.Equal(t, "lookup", delta.ToolCalls[0].Function.Name)
 }
