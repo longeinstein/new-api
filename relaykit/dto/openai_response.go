@@ -98,6 +98,93 @@ type ChatCompletionsStreamResponseChoiceDelta struct {
 	Annotations json.RawMessage `json:"annotations,omitempty"`
 }
 
+// UnmarshalJSON accepts both standard string delta.content and Mistral-style
+// content chunk arrays (e.g. [{"type":"thinking","thinking":[{"type":"text","text":"..."}]}]),
+// mapping thinking chunks to ReasoningContent and text chunks to Content.
+func (c *ChatCompletionsStreamResponseChoiceDelta) UnmarshalJSON(data []byte) error {
+	if kitutil.GetJsonType(data) == "null" {
+		return nil
+	}
+	type deltaFields ChatCompletionsStreamResponseChoiceDelta
+	var aux struct {
+		deltaFields
+		Content json.RawMessage `json:"content,omitempty"`
+	}
+	if err := kitutil.Unmarshal(data, &aux); err != nil {
+		return err
+	}
+	*c = ChatCompletionsStreamResponseChoiceDelta(aux.deltaFields)
+	c.Content = nil
+	if len(aux.Content) == 0 {
+		return nil
+	}
+	switch kitutil.GetJsonType(aux.Content) {
+	case "null":
+		return nil
+	case "string":
+		var content string
+		if err := kitutil.Unmarshal(aux.Content, &content); err != nil {
+			return err
+		}
+		c.Content = &content
+		return nil
+	case "array":
+		var parts []struct {
+			Type     string          `json:"type"`
+			Text     string          `json:"text"`
+			Thinking json.RawMessage `json:"thinking"`
+		}
+		if err := kitutil.Unmarshal(aux.Content, &parts); err != nil {
+			return err
+		}
+		var textBuilder, thinkingBuilder strings.Builder
+		hasText := false
+		for _, part := range parts {
+			switch part.Type {
+			case "text":
+				hasText = true
+				textBuilder.WriteString(part.Text)
+			case "thinking":
+				switch kitutil.GetJsonType(part.Thinking) {
+				case "string":
+					var t string
+					if err := kitutil.Unmarshal(part.Thinking, &t); err == nil {
+						thinkingBuilder.WriteString(t)
+					}
+				case "array":
+					var thinkingParts []struct {
+						Type string `json:"type"`
+						Text string `json:"text"`
+					}
+					if err := kitutil.Unmarshal(part.Thinking, &thinkingParts); err == nil {
+						for _, tp := range thinkingParts {
+							if tp.Type == "" || tp.Type == "text" {
+								thinkingBuilder.WriteString(tp.Text)
+							}
+						}
+					}
+				default:
+					if part.Text != "" {
+						thinkingBuilder.WriteString(part.Text)
+					}
+				}
+			}
+		}
+		if hasText {
+			s := textBuilder.String()
+			c.Content = &s
+		}
+		if thinkingBuilder.Len() > 0 && c.GetReasoningContent() == "" {
+			s := thinkingBuilder.String()
+			c.ReasoningContent = &s
+		}
+		return nil
+	default:
+		var content string
+		return kitutil.Unmarshal(aux.Content, &content)
+	}
+}
+
 func (c *ChatCompletionsStreamResponseChoiceDelta) SetContentString(s string) {
 	c.Content = &s
 }

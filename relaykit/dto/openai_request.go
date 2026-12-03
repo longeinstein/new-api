@@ -660,13 +660,44 @@ const (
 )
 
 func (m *Message) GetReasoningContent() string {
-	if m.ReasoningContent == nil && m.Reasoning == nil {
-		return ""
-	}
 	if m.ReasoningContent != nil {
 		return *m.ReasoningContent
 	}
-	return *m.Reasoning
+	if m.Reasoning != nil {
+		return *m.Reasoning
+	}
+	parts, ok := m.Content.([]any)
+	if !ok {
+		return ""
+	}
+	var sb strings.Builder
+	for _, item := range parts {
+		partMap, ok := item.(map[string]any)
+		if !ok || partMap["type"] != "thinking" {
+			continue
+		}
+		switch v := partMap["thinking"].(type) {
+		case string:
+			sb.WriteString(v)
+		case []any:
+			for _, sub := range v {
+				subMap, ok := sub.(map[string]any)
+				if !ok {
+					continue
+				}
+				if subType, _ := subMap["type"].(string); subType == "" || subType == ContentTypeText {
+					if text, ok := subMap["text"].(string); ok {
+						sb.WriteString(text)
+					}
+				}
+			}
+		default:
+			if text, ok := partMap["text"].(string); ok {
+				sb.WriteString(text)
+			}
+		}
+	}
+	return sb.String()
 }
 
 func (m *Message) GetPrefix() bool {
